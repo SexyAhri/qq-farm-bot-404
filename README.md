@@ -3,7 +3,7 @@
 基于 Node.js 的 QQ 农场自动化工具，提供多账号挂机、农场与好友自动化、独立图鉴与藏品、活动中心、商城、数据分析和 Web 控制面板。当前项目版本为 `20261102`，QQ 与微信游戏协议版本均为 `1.16.1.6_20261028`，两端独立维护版本配置和 TSDK/WASM。
 
 > [!IMPORTANT]
-> 首次启动会创建默认管理员 `admin` / `admin`，Web 面板默认端口为 `3007`。对外部署后请立即修改密码，并避免将未加防护的管理端口直接暴露到公网。
+> Web 面板默认端口为 `3007`。首次部署运行成功后，打开网页手动创建管理员账号；不再生成默认账号或密码。已有部署继续使用原管理员账号。
 
 ## 项目截图
 |  |  |
@@ -196,6 +196,19 @@ NPM_REGISTRY=https://registry.npmmirror.com/
 
 如需显式指定基础镜像或 pnpm 版本，也可以配置 `NODE_IMAGE` 和 `PNPM_VERSION`。修改构建参数或排查旧缓存问题时请执行 `docker compose build --pull --no-cache`，确保重新拉取基础镜像并安装依赖。
 
+### Fork 镜像与上游同步
+
+本 fork 提供 GitHub Actions 工作流：main 推送后发布 GHCR 镜像，每六小时单向合并
+`muyuewang/qq-farm-bot-404` 的 main，保留 fork 自有提交，冲突时停止。不会向上游推送。
+启用步骤与权限说明见 [Fork 同步与镜像发布](docs/fork-automation.md)。
+
+预构建镜像支持 amd64 / arm64，可使用以下命令部署：
+
+```bash
+docker compose -f docker-compose.image.yml pull
+docker compose -f docker-compose.image.yml up -d
+```
+
 ### 面板内更新（可选）
 
 `tools/updater` 提供宿主机侧更新器：定时检查上游新提交并推送 Bark 通知，在面板侧栏显示「新版本」徽标，支持在更新弹窗里一键构建、重启、健康检查与失败回滚。安装与配置见 [docs/updater.md](docs/updater.md)。未安装时面板只提示「尚未检测到宿主机更新器」，其余功能不受影响。
@@ -220,8 +233,8 @@ chmod +x ./qq-farm-bot
 
 ## 首次使用
 
-1. 打开 Web 面板，使用 `admin` / `admin` 登录。
-2. 进入“设置 → 系统设置”修改管理员密码。
+1. 打开 Web 面板，首次部署填写用户名、密码与确认密码，点击“创建管理员并进入”。第一个成功创建的账号即为管理员，之后关闭初始化入口。
+2. 已有部署使用原管理员账号登录；需要修改密码时进入“设置 → 系统设置”。
 3. 如需使用 QQ 扫码登录，先部署并启动 [qq-miniapp-auth](https://github.com/liyangpengs/qq-miniapp-auth) 服务，再在“设置 → 系统设置 → 登录设置”开启 QQ 扫码登录，并填写 NapCat 接口地址和接口签名。
 4. 在设置页添加游戏账号，可使用有效 Code、微信扫码或 QQ扫码登录。
 5. 为账号配置种植、自动化和好友策略，并按需设置实例级下线提醒。
@@ -243,7 +256,7 @@ QQ 扫码登录依赖外部 [qq-miniapp-auth](https://github.com/liyangpengs/qq-
 | `NODE_ENV` | `production` | Docker | Compose 当前固定为生产环境 |
 | `LOG_LEVEL` | `info` | 后端 | 服务端日志级别 |
 
-管理员账号不通过环境变量初始化。首次运行会自动创建 `admin` / `admin`，之后的管理员凭据保存在数据目录的 `admin.json` 中。项目不提供注册或新增管理员功能。
+管理员账号不通过环境变量初始化，也不生成默认密码。首次运行后通过网页创建唯一管理员，凭据以加盐散列形式保存在数据目录的 `admin.json` 中。已有该文件的部署不会重新初始化；文件损坏时会报错，不会自动覆盖。项目不提供后续公开注册或新增管理员功能。请在部署后及时完成首次初始化，并保留数据卷。
 
 ### 种植策略
 
@@ -374,6 +387,8 @@ pnpm -C core exec tsx ../tools/audit-capture-compatibility.js <capture-dir>
 专题说明统一收录在 [`docs/`](docs/README.md)：
 
 - [工具脚本](docs/tools.md)
+- [Fork 同步与镜像发布](docs/fork-automation.md)
+- [首次部署管理员初始化](docs/admin-initialization-plan.md)
 - [网络并发模型](docs/network-concurrency.md)
 - [TSDK Node.js 运行约定](docs/tsdk-runtime.md)
 - [配置存储、迁移与缓存](docs/config-storage.md)

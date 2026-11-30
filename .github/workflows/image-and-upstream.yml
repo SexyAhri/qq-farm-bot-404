@@ -1,0 +1,105 @@
+name: Sync upstream and publish image
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      sync_upstream:
+        description: Merge upstream main before publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Synchronization and publication share a queue so an older run cannot replace latest.
+concurrency:
+  group: fork-main-image
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.revision.outputs.sha }}
+      publish: ${{ steps.revision.outputs.publish }}
+      image: ${{ steps.revision.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Merge upstream into this fork only
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sync_upstream)
+        id: sync
+        env:
+          UPSTREAM_REPOSITORY: ${{ vars.UPSTREAM_REPOSITORY || 'muyuewang/qq-farm-bot-404' }}
+        run: bash .github/scripts/sync-upstream.sh
+
+      - name: Select image revision
+        id: revision
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SYNC_CHANGED: ${{ steps.sync.outputs.changed }}
+        shell: bash
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" != schedule || "$SYNC_CHANGED" == true ]]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+            echo 'Upstream is unchanged; image publication skipped.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: core/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ needs.prepare.outputs.image }}:latest
+            ${{ needs.prepare.outputs.image }}:sha-${{ needs.prepare.outputs.revision }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.revision }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Record published image
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          REVISION: ${{ needs.prepare.outputs.revision }}
+        run: |
+          echo "Published: \`$IMAGE:latest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Pinned version: \`$IMAGE:sha-$REVISION\`" >> "$GITHUB_STEP_SUMMARY"

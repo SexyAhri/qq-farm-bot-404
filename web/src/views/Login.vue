@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useStorage } from '@vueuse/core'
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -12,8 +12,14 @@ const router = useRouter()
 const appStore = useAppStore()
 const tokenRef = useStorage('admin_token', '')
 
-const username = ref('admin')
+const username = ref('')
 const password = ref('')
+const setupPasswordConfirmation = ref('')
+const setupRequired = ref(false)
+const checkingSetup = ref(true)
+const setupError = ref('')
+const setupReady = ref(false)
+const setupPasswordMismatch = computed(() => !!setupPasswordConfirmation.value && password.value !== setupPasswordConfirmation.value)
 const submitting = ref(false)
 const errorMessage = ref('')
 // 后端在 423/429 时返回 remainingMs；用它把解锁倒计时显示出来，倒计时结束前禁止再次提交。
@@ -32,7 +38,9 @@ const blockedText = computed(() => {
     return `${Math.ceil(seconds / 60)} 分钟`
   return `${seconds} 秒`
 })
-const canSubmit = computed(() => !submitting.value && blockedRemaining.value <= 0 && !!password.value)
+const canSubmit = computed(() => setupReady.value && !checkingSetup.value && !submitting.value
+  && blockedRemaining.value <= 0 && !!username.value.trim() && !!password.value
+  && (!setupRequired.value || password.value === setupPasswordConfirmation.value))
 
 const showPasswordForm = ref(false)
 const newPassword = ref('')
@@ -52,13 +60,32 @@ function failureMessage(error: any) {
   return String(payload?.error || error?.message || '登录失败，请稍后重试')
 }
 
+async function checkSetup() {
+  checkingSetup.value = true
+  setupReady.value = false
+  setupError.value = ''
+  try {
+    const { data } = await api.get('/api/setup/status', { skipErrorToast: true } as any)
+    if (!data?.ok || typeof data.data?.initialized !== 'boolean')
+      throw new Error('无法确认初始化状态，请重试')
+    setupRequired.value = !data.data.initialized
+    setupReady.value = true
+  }
+  catch (error: any) {
+    setupError.value = String(error?.response?.data?.error || error?.message || '无法连接服务，请重试')
+  }
+  finally {
+    checkingSetup.value = false
+  }
+}
+
 async function submit() {
   if (!canSubmit.value)
     return
   submitting.value = true
   errorMessage.value = ''
   try {
-    const { data } = await api.post('/api/login', { username: username.value.trim(), password: password.value }, { skipErrorToast: true } as any)
+    const { data } = await api.post(setupRequired.value ? '/api/setup' : '/api/login', { username: username.value.trim(), password: password.value }, { skipErrorToast: true } as any)
     if (!data?.ok || !data?.data?.token)
       throw Object.assign(new Error(String(data?.error || '登录失败')), { response: { data } })
     tokenRef.value = data.data.token
@@ -68,6 +95,11 @@ async function submit() {
   }
   catch (error: any) {
     const payload = error?.response?.data
+    if (payload?.errorType === 'setup_complete' || payload?.errorType === 'setup_required') {
+      setupRequired.value = payload.errorType === 'setup_required'
+      setupPasswordConfirmation.value = ''
+      showPasswordForm.value = false
+    }
     const remainingMs = Number(payload?.remainingMs) || 0
     if (payload?.errorType === 'locked' || payload?.errorType === 'rate_limit')
       blockedUntil.value = Date.now() + remainingMs
@@ -108,6 +140,7 @@ async function goHome() {
   await router.replace(redirect.startsWith('/') ? redirect : '/')
 }
 
+onMounted(checkSetup)
 onBeforeUnmount(() => clearInterval(countdown))
 </script>
 
@@ -121,27 +154,56 @@ onBeforeUnmount(() => clearInterval(countdown))
         <h1 class="text-xl font-bold sm:text-2xl">
           {{ brandTitle }}
         </h1>
-        <p class="text-sm" :style="{ color: 'var(--muted-text)' }">
-          登录后可继续管理农场账号与自动化任务
-        </p>
       </header>
 
       <section class="ui-card-elevated rounded-2xl p-5 sm:p-6">
-        <form class="flex flex-col gap-4" @submit.prevent="submit">
+        <p v-if="checkingSetup" role="status" class="py-6 text-center text-sm" :style="{ color: 'var(--muted-text)' }">
+          正在连接服务…
+        </p>
+        <div v-else-if="setupError" class="flex flex-col gap-4">
+          <p role="alert" class="text-sm text-red-600 dark:text-red-400">
+            {{ setupError }}
+          </p>
+          <BaseButton block @click="checkSetup">
+            重新连接
+          </BaseButton>
+        </div>
+        <form v-else class="flex flex-col gap-4" @submit.prevent="submit">
+          <p v-if="setupRequired" class="text-sm font-medium">
+            创建首个账号，作为此实例的管理员
+          </p>
           <BaseInput
             v-model="username"
             label="用户名"
             autocomplete="username"
-            placeholder="admin"
+            placeholder="请输入用户名"
+            :hint="setupRequired ? '3–32 位字母、数字、下划线或短横线' : undefined"
+            :maxlength="setupRequired ? 32 : undefined"
+            required
             :disabled="submitting"
           />
           <BaseInput
             v-model="password"
             type="password"
             label="密码"
-            autocomplete="current-password"
+            :autocomplete="setupRequired ? 'new-password' : 'current-password'"
             placeholder="请输入密码"
+            :hint="setupRequired ? '6–128 位，至少包含大小写字母、数字、特殊符号中的两种' : undefined"
+            :maxlength="setupRequired ? 128 : undefined"
+            required
             :disabled="submitting"
+          />
+          <BaseInput
+            v-if="setupRequired"
+            v-model="setupPasswordConfirmation"
+            type="password"
+            label="确认密码"
+            autocomplete="new-password"
+            placeholder="再次输入密码"
+            :error="setupPasswordMismatch ? '两次输入的密码不一致' : ''"
+            :disabled="submitting"
+            maxlength="128"
+            required
           />
 
           <p v-if="errorMessage" role="alert" class="text-sm text-red-600 dark:text-red-400">
@@ -152,10 +214,10 @@ onBeforeUnmount(() => clearInterval(countdown))
           </p>
 
           <BaseButton type="submit" :loading="submitting" :disabled="!canSubmit" block>
-            登录
+            {{ setupRequired ? '创建管理员并进入' : '登录' }}
           </BaseButton>
           <button
-            v-if="!showPasswordForm"
+            v-if="!setupRequired && !showPasswordForm"
             type="button"
             class="text-sm"
             :style="{ color: 'var(--theme-primary)' }"
@@ -165,12 +227,12 @@ onBeforeUnmount(() => clearInterval(countdown))
           </button>
         </form>
 
-        <form v-if="showPasswordForm" class="mt-5 flex flex-col gap-4 border-t border-gray-100 pt-5 dark:border-gray-700" @submit.prevent="changePassword">
+        <form v-if="setupReady && !setupRequired && showPasswordForm" class="mt-5 flex flex-col gap-4 border-t border-gray-100 pt-5 dark:border-gray-700" @submit.prevent="changePassword">
           <p class="text-sm font-medium">
             修改登录密码
           </p>
           <p v-if="!changeMessage" class="text-xs -mt-2" :style="{ color: 'var(--muted-text)' }">
-            首次登录默认仍是出厂密码，建议先修改；修改成功后需要用新密码重新登录。
+            修改成功后需要使用新密码重新登录。
           </p>
           <BaseInput
             v-model="newPassword"

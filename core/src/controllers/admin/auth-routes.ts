@@ -21,6 +21,31 @@ const adminLogger = createModuleLogger('admin');
 function mountAuthRoutes(app: Application, ctx: AdminContext): void {
     const authRequired = createAuthRequired(ctx);
 
+    app.get('/api/setup/status', (_req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-store');
+        try {
+            return res.json({ ok: true, data: adminStore.getSetupStatus() });
+        } catch (error: any) {
+            return handleApiError(res, error);
+        }
+    });
+
+    app.post('/api/setup', (req: Request, res: Response) => {
+        try {
+            const result = adminStore.initializeAdmin(req.body?.username, req.body?.password, getClientIp(req));
+            if (result.error) {
+                const status = result.error === 'setup_complete' ? 409 : result.error === 'rate_limit' ? 429 : 400;
+                return res.status(status).json({ ok: false, error: result.message, errorType: result.error, remainingMs: result.remainingMs });
+            }
+            const token = issueToken();
+            ctx.tokens.add(token);
+            adminLogger.info('管理员初始化成功', { username: result.username });
+            return res.json({ ok: true, data: { token, role: 'admin', user: { username: result.username } } });
+        } catch (error: any) {
+            return handleApiError(res, error);
+        }
+    });
+
     app.post('/api/login', (req: Request, res: Response) => {
         const { username, password } = req.body || {};
         if (!username || !password) {
@@ -28,9 +53,14 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         }
 
         const clientIp = getClientIp(req);
-        const result = adminStore.validateAdmin(String(username), String(password), clientIp);
+        let result: any;
+        try {
+            result = adminStore.validateAdmin(String(username), String(password), clientIp);
+        } catch (error: any) {
+            return handleApiError(res, error);
+        }
         if (result?.error) {
-            const statusCode = result.error === 'rate_limit' ? 429 : result.error === 'locked' ? 423 : 401;
+            const statusCode = result.error === 'setup_required' ? 409 : result.error === 'rate_limit' ? 429 : result.error === 'locked' ? 423 : 401;
             adminLogger.warn('登录失败', { username, error: result.error, ip: clientIp });
             return res.status(statusCode).json({
                 ok: false,

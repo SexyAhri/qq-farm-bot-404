@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import api from '@/api'
 
 interface AdminUser {
-  username: 'admin'
+  username: string
   role: 'admin'
   card: null
   accountLimit: number
@@ -17,7 +17,7 @@ export const useUserStore = defineStore('user', () => {
   const isLoggedIn = computed(() => !!token.value)
   const isAdmin = computed(() => true)
   const isSuperAdmin = computed(() => false)
-  const username = computed(() => 'admin')
+  const username = computed(() => userInfo.value?.username || '')
   const avatar = computed(() => userInfo.value?.avatar || '')
   const accountLimit = computed(() => Number.MAX_SAFE_INTEGER)
   const isExpired = computed(() => false)
@@ -27,7 +27,7 @@ export const useUserStore = defineStore('user', () => {
       const { data } = await api.get('/api/user/me')
       if (data?.ok) {
         userInfo.value = {
-          username: 'admin',
+          username: data.data.username,
           role: 'admin',
           card: null,
           accountLimit: Number.MAX_SAFE_INTEGER,
